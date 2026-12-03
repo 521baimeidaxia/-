@@ -5,6 +5,7 @@ FROM --platform=$BUILDPLATFORM alpine:3.22 AS fetch
 
 ARG TARGETARCH
 ARG SINGBOX_VERSION=1.14.6
+ARG CLOUDFLARED_VERSION=2026.12.0
 
 RUN apk add --no-cache curl tar
 
@@ -13,8 +14,18 @@ RUN set -eux; \
     case "${TARGETARCH}" in amd64|arm64) ;; *) echo "unsupported arch: ${TARGETARCH}"; exit 1 ;; esac; \
     mkdir -p /out /tmp/sb; got=""; \
     for flavor in "-musl" ""; do \
+      case "${TARGETARCH}:${flavor}" in \
+        amd64:-musl) expected=002ddb6a750f9de0b4d3b6bfc57e4df1e94a14462754e9f3475ed3d2df95f0ab ;; \
+        arm64:-musl) expected=60c04cc75eabc33a5fa4ca48ec2a73b6276be7e2d295615cc16f516efaec0f8a ;; \
+        amd64:) expected=273e16c1c7881bee94d71e2e38f5bbb5e14971995fd8dd4e145394bf6d23311b ;; \
+        arm64:) expected=7c38264607307de3d2d715f231833b329d84720da4cfd820400ff7ec7ca0d5ea ;; \
+        *) echo "unsupported sing-box asset: ${TARGETARCH}:${flavor}"; exit 1 ;; \
+      esac; \
       url="https://github.com/SagerNet/sing-box/releases/download/v${SINGBOX_VERSION}/sing-box-${SINGBOX_VERSION}-linux-${TARGETARCH}${flavor}.tar.gz"; \
-      if curl -fsSL -o /tmp/sb.tgz "$url"; then got="$url"; break; fi; \
+      if curl -fsSL -o /tmp/sb.tgz "$url"; then \
+        echo "$expected  /tmp/sb.tgz" | sha256sum -c -; \
+        got="$url"; break; \
+      fi; \
       echo "download failed: $url"; \
     done; \
     test -n "$got" || { echo "no usable sing-box archive"; exit 1; }; \
@@ -22,8 +33,14 @@ RUN set -eux; \
     install -m 0755 "$(find /tmp/sb -type f -name sing-box | head -n 1)" /out/sing-box
 
 RUN set -eux; \
+    case "${TARGETARCH}" in \
+      amd64) expected=55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef ;; \
+      arm64) expected=113022beb797eb4bb1fa4a32f451aac7ea013dbfad1a55ee22b59c424bf2d373 ;; \
+      *) echo "unsupported arch: ${TARGETARCH}"; exit 1 ;; \
+    esac; \
     curl -fsSL -o /out/cloudflared \
-      "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${TARGETARCH}"; \
+      "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-${TARGETARCH}"; \
+    echo "$expected  /out/cloudflared" | sha256sum -c -; \
     chmod 0755 /out/cloudflared
 
 # ---------- 运行阶段 ----------
