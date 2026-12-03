@@ -41,7 +41,7 @@ jobs:
 
       - name: 计算小写镜像名
         id: img
-        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+        run: echo "name=ghcr.io/521baimeidaxia/web" >> "$GITHUB_OUTPUT"
 
       - name: 安装 QEMU
         uses: docker/setup-qemu-action@v3
@@ -103,7 +103,7 @@ jobs:
 
       - name: 启动容器
         run: |
-          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}@${{ needs.build.outputs.digest }}"
+          IMAGE="ghcr.io/521baimeidaxia/web@${{ needs.build.outputs.digest }}"
           echo "使用镜像 $IMAGE"
           docker run -d --name subdock -p 3000:3000 \
             -e ARGO_DOMAIN=smoke.example.com \
