@@ -1,6 +1,6 @@
 name: docker
 
-# 只在 Actions 页面手动触发：push / tag / PR / 定时都不会自动构建或推送
+# 手动触发或每周定时重建：push / tag / PR 不会自动构建或推送
 on:
   workflow_dispatch:
     inputs:
@@ -12,6 +12,8 @@ on:
         description: '同时推送 latest 标签'
         type: boolean
         default: true
+  schedule:
+    - cron: '17 3 * * 1'
 
 concurrency:
   group: docker-${{ github.ref }}
@@ -23,10 +25,8 @@ permissions:
 
 jobs:
   build:
-    name: 构建并推送多架构镜像
+    name: 构建候选镜像、冒烟测试并推送多架构镜像
     runs-on: ubuntu-latest
-    outputs:
-      digest: ${{ steps.build.outputs.digest }}
     steps:
       - name: 校验输入
         run: |
@@ -49,61 +49,23 @@ jobs:
       - name: 安装 Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: 登录 GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: 生成镜像标签
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ steps.img.outputs.name }}
-          tags: |
-            type=raw,value=latest,enable=${{ github.event.inputs.latest == 'true' }}
-            type=raw,value=${{ github.event.inputs.tag }},enable=${{ github.event.inputs.tag != '' }}
-            type=raw,value=v{{date 'YYYYMMDD-HHmm'}},enable=${{ github.event.inputs.tag == '' }}
-          labels: |
-            org.opencontainers.image.title=web
-            org.opencontainers.image.description=web service
-            org.opencontainers.image.licenses=MIT
-
-      - name: 构建并推送（amd64 + arm64）
-        id: build
+      - name: 构建 amd64 候选镜像
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          # 关掉 attestation：部分平台的镜像导入器解析多架构 manifest 会失败
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: web:candidate
           provenance: false
           sbom: false
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  smoke:
-    name: 冒烟测试（amd64）
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: read
-    steps:
-      - name: 登录 GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
       - name: 启动容器
         run: |
-          IMAGE="ghcr.io/521baimeidaxia/web@${{ needs.build.outputs.digest }}"
+          IMAGE="web:candidate"
           echo "使用镜像 $IMAGE"
           docker run -d --name subdock -p 3000:3000 \
             -e ARGO_DOMAIN=smoke.example.com \
@@ -181,3 +143,41 @@ jobs:
       - name: 清理
         if: always()
         run: docker rm -f subdock || true
+
+      # 冒烟测试通过后才会执行到这里：任一冒烟步骤失败，后续步骤默认跳过
+      - name: 登录 GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 生成镜像标签
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.img.outputs.name }}
+          tags: |
+            type=raw,value=latest,enable=${{ github.event_name == 'schedule' || github.event.inputs.latest == 'true' }}
+            type=raw,value=${{ github.event.inputs.tag }},enable=${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag != '' }}
+            type=raw,value=v{{date 'YYYYMMDD-HHmm'}},enable=${{ github.event_name == 'schedule' || github.event.inputs.tag == '' }}
+          labels: |
+            org.opencontainers.image.title=web
+            org.opencontainers.image.description=web service
+            org.opencontainers.image.licenses=MIT
+
+      - name: 构建并推送多架构镜像（publish）
+        id: publish
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # 关掉 attestation：部分平台的镜像导入器解析多架构 manifest 会失败
+          provenance: false
+          sbom: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
